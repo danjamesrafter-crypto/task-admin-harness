@@ -2814,6 +2814,7 @@ pre.log{margin:0;white-space:pre-wrap;word-break:break-word;font:11px/1.55 var(-
 .ghost-rail{width:252px;flex:none;padding:20px 16px;display:flex;flex-direction:column;gap:14px;background:var(--card-header);border-right:1px solid var(--separations-base)}
 @media (max-width:760px){.tb-r .fw-tag,.crumb-proj,.crumb-sep{display:none}.topbar{height:auto!important;min-height:50px;flex-wrap:wrap!important;padding:8px 12px!important}.content{padding:12px}.side{width:100%}}
 </style>
+<script src="https://danjamesrafter-crypto.github.io/home-launcher-harness/fw-apps.js"></script>
 </head>
 <body data-mode="light">
 <div id="app"></div>
@@ -11020,6 +11021,7 @@ __ds_ns.Tree = __ds_scope.Tree;
       .then(function (ext) {
         clearTimeout(timer);
         fwApplyChrome(ext);
+        window.FWAPPS&&FWAPPS.attach(ext,{app:'tasks'});
         S.ext = ext; S.user = ext.user || null; S.params = ext.params || {}; S.origin = flywheelOrigin();
         S.opener = ext.container || null;
         if (S.opener && S.opener.container_type === 'project') S.project = S.opener._id;
