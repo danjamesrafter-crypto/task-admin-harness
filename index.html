@@ -2743,7 +2743,7 @@ body{margin:0;overflow:hidden;background:var(--page-shaded);color:var(--typograp
 .content>*,.stack>*{flex:none!important}
 .fw-panel>article{overflow:visible}
 .center{min-height:100%;overflow:auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:16px}
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:16px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:16px}
 .kpi{flex:none!important}
 .kpi-v{font-size:22px;font-weight:500;line-height:1.25;margin:6px 0 2px;color:var(--typography-base)}
 .row{display:flex;flex-wrap:wrap;gap:16px;align-items:stretch}
@@ -2811,6 +2811,23 @@ pre.log{margin:0;white-space:pre-wrap;word-break:break-word;font:11px/1.55 var(-
 .side{position:fixed;top:0;right:0;bottom:0;width:540px;max-width:100%;z-index:901;display:flex;box-shadow:var(--shadow-extra-large)}
 .side>.fw-panel{height:100%}
 .side-h{display:flex;flex-direction:column;min-width:0}
+.qs{display:flex;flex-direction:column;gap:10px;margin-top:10px}
+.q{border:1px solid var(--separations-border);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:8px;background:var(--card-background)}
+.q-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px}
+.q-m{display:flex;flex-direction:column;gap:6px}
+.msg{font-size:12px;line-height:1.45;padding:6px 8px;border-radius:6px;background:var(--page-shaded)}
+.msg.r{background:var(--primary-hover)}
+.msg>span{display:block;font-size:11px;margin-bottom:2px}
+.q-a{display:flex;gap:6px;flex-wrap:wrap}
+.small{font-size:11px}
+.fw-dialog .fw-panel>article{max-height:calc(85vh - 150px);overflow:auto!important}
+.q-row{display:flex;gap:16px;flex-wrap:wrap}.q-row>*{flex:1 1 200px}
+select.qin{height:36px}
+.qta,.qin{width:100%;padding:8px 10px;border:1px solid var(--separations-border);border-radius:6px;background:var(--card-background);color:var(--typography-base);font:13px/1.5 var(--font-sans)}
+.qta{min-height:88px;resize:vertical}
+.qta:focus,.qin:focus{outline:2px solid var(--primary-base);outline-offset:0}
+.qprev{border:1px dashed var(--separations-divider);border-radius:8px;padding:10px;font-size:12px;display:flex;flex-direction:column;gap:4px}
+.hold{display:flex;flex-direction:column;gap:8px;margin-bottom:16px}
 .ghost-rail{width:252px;flex:none;padding:20px 16px;display:flex;flex-direction:column;gap:14px;background:var(--card-header);border-right:1px solid var(--separations-base)}
 @media (max-width:760px){.tb-r .fw-tag,.crumb-proj,.crumb-sep{display:none}.topbar{height:auto!important;min-height:50px;flex-wrap:wrap!important;padding:8px 12px!important}.content{padding:12px}.side{width:100%}}
 </style>
@@ -10972,6 +10989,7 @@ __ds_ns.Tree = __ds_scope.Tree;
     project: null, protocol: null, screen: 'overview', rail: false,
     sortKey: 'od', sortDir: 'desc', wfStage: 'all', caseFilter: 'all', showNames: true,
     readerSel: null, caseSel: null, reassign: null, exportDlg: null, toast: '', busy: false,
+    qinfo: {}, qLoaded: {}, qDlg: null, qFilter: 'team', qAs: 'qa',
     reports: {}, reportState: 'idle', repTimer: null, subcats: {}, delConfirm: null, dark: false
   };
   try { var rs = localStorage.getItem('taskAdmin.railCollapsed'); if (rs !== null) S.rail = rs === '1'; } catch (e) {}
@@ -11082,7 +11100,7 @@ __ds_ns.Tree = __ds_scope.Tree;
         note('subcategory values: ' + JSON.stringify(sc) + ' (used to tell reads from adjudication; VERIFY)');
         return Promise.all([loadProjects(), loadUsers()]).then(loadPermissions);
       })
-      .then(function () { pickDefaults(); render(); loadExports(); if (!attempts[ai].extra && accepted && accepted.length && !findCulprit.done) findCulprit(); })
+      .then(function () { pickDefaults(); render(); loadExports(); loadQueries(!silent); if (!attempts[ai].extra && accepted && accepted.length && !findCulprit.done) findCulprit(); })
       .catch(function (e) { if (silent) { note('Background refresh failed; keeping the current list.'); return; } fail('Could not load tasks: ' + errMsg(e)); });
   }
   // r6nvg8 (10-30): every extra column passes a 1-row probe, yet the full page 500s with all of them together.
@@ -11246,6 +11264,75 @@ __ds_ns.Tree = __ds_scope.Tree;
     }).sort(function (x, y) { return natural(x.label, y.label); });
   }
 
+  // ---------------------------------------------------------------- queries (same records as Reader Shell 0.11.0)
+  // Custom info key `reader_queries` on the task's container: { <task _id>: [query, ...] }. A query:
+  //   { id:'Q-0142', from:'qa'|'study'|'reader', type, status:'open'|'answered'|'closed', returned?, at, anchor?:{kind,label}, value?,
+  //     msgs:[{by,at,text}], closed_at?, closed_by?, assignee?:{type:'user'|'role', id}, reopened_at?, override?:{at,by,reason} }
+  // assignee, reopened_at and override are added here; the Reader Shell ignores fields it doesn't know.
+  // Live reads and writes are opt-in, as in the Reader Shell: app option {"queries":{"store":"info"}}.
+  // Optional: "hold": "soft" (default) | "hard" | "off", "warn_days" (3), "late_days" (7).
+  var QTYPES = ['Missing Data', 'Review Needed', 'QA/QC Needed', 'Incorrect Value'];
+  var QROLE = { qa: 'QA reviewer', study: 'Study team', reader: 'Reader', data_manager: 'Data manager', site: 'Site contributor' };
+  var QST = { open: 'Open', answered: 'Answered', closed: 'Closed' };
+  var QTEMPL = [
+    ['Image unreadable', 'QA/QC Needed', 'This image may not be assessable (motion, artifact or wrong series). Please confirm whether the read can be completed, or mark the image unreadable.'],
+    ['Missing slices', 'Missing Data', 'Slices appear to be missing from this series. Please confirm coverage before finishing the read.'],
+    ['Wrong anatomy', 'Review Needed', 'The series may not match the anatomy the protocol requires. Please check and confirm.'],
+    ['Measurement check', 'QA/QC Needed', 'Please review your measurement; it is outside the expected range for this finding.'],
+    ['Answer vs measurement', 'Incorrect Value', 'Your answer doesn’t match your measurement. Please review and update the read if needed.']];
+  function qOpt() { var o = (S.params && S.params.queries) || {}; return { live: o.store === 'info', hold: o.hold || 'soft', warn: o.warn_days || 3, late: o.late_days || 7 }; }
+  function qOn() { return S.demo || qOpt().live; }
+  function ctrOf(t) { var r = t.parent_ref, p = t.parents || {}; if (r && r.id && r.type) return r.type === 'file' ? null : { type: r.type, id: r.id }; if (p.acquisition) return { type: 'acquisition', id: p.acquisition }; if (p.session) return { type: 'session', id: p.session }; return null; }
+  function qAge(q) { return Math.max(0, Math.floor((Date.now() - Date.parse(q.at)) / 864e5)); }
+  function qList(ck, tid) { var e = S.qinfo[ck]; return (e && e.map && e.map[tid]) || []; }
+  function qActive(q) { return q.status !== 'closed'; }
+  function qHolds(q) { return qActive(q) && !q.override && qOpt().hold !== 'off'; }
+  function caseQs(c) { var out = []; c.reads.concat(c.adj ? [c.adj] : []).forEach(function (t) { qList(c.key, t._id || t.id).forEach(function (q) { out.push({ q: q, t: t, c: c, key: c.key + '/' + q.id }); }); }); return out; }
+  function allQs(cs) { return [].concat.apply([], cs.map(caseQs)); }
+  function needsTeam(q) { return q.status === 'answered' || (q.from === 'reader' && q.status === 'open'); }
+  function qWho(t, by) { return by === 'reader' ? (isAdj(t) ? 'Adjudicator' : 'Reader') + ' · ' + userName(who(t)) : QROLE[by] || by; }
+  function qWith(x) { var q = x.q; if (q.status === 'closed') return '—'; if (needsTeam(q)) return q.from === 'reader' ? 'Study team' : QROLE[q.from] || 'Study team'; var a = q.assignee; return a ? (a.type === 'user' ? userName(a.id) : QROLE[a.id] || a.id) : userName(who(x.t)); }
+  function qHue(q) { var o = qOpt(), a = qAge(q); return q.status === 'closed' ? 'slate' : q.status === 'answered' ? 'green' : a >= o.late ? 'red' : a >= o.warn ? 'orange' : 'primary'; }
+  function qAnswerDays(q) { if (q.from === 'reader') return null; var r = (q.msgs || []).filter(function (m) { return m.by === 'reader'; })[0]; return r ? (Date.parse(r.at) - Date.parse(q.at)) / 864e5 : null; }
+  var qBusy = {};
+  function loadQueries(force) {
+    if (!qOn() || !S.project) return;
+    var pid = S.project; if (qBusy[pid] && !force) return; qBusy[pid] = 1;
+    var ks = {}; S.tasks.forEach(function (t) { if (projOf(t) !== pid) return; var k = caseKey(t), c = ctrOf(t); if (c && !ks[k]) ks[k] = c; });
+    var list = Object.keys(ks), i = 0, found = 0;
+    note('Queries: reading reader_queries on ' + list.length + ' containers');
+    function next() {
+      if (i >= list.length) return Promise.resolve();
+      var k = list[i++], c = ks[k];
+      return api('GET', '/api/' + c.type + 's/' + c.id).then(function (r) { var m = r && r.info && r.info.reader_queries; S.qinfo[k] = { ctr: c, map: m && typeof m === 'object' ? m : {} }; if (m) found++; },
+        function () { S.qinfo[k] = { ctr: c, map: {}, err: 1 }; }).then(next);
+    }
+    var w = []; for (var j = 0; j < 6; j++) w.push(next());
+    Promise.all(w).then(function () { note('Queries: found on ' + found + ' of ' + list.length + ' containers'); S.qLoaded[pid] = 1; render(); });
+  }
+  function nowIso() { return new Date().toISOString(); }
+  function qNextId(m) { var used = {}; Object.keys(m).forEach(function (k) { (m[k] || []).forEach(function (q) { used[q.id] = 1; }); }); var id; do { id = 'Q-' + (1000 + Math.floor(Math.random() * 9000)); } while (used[id]); return id; }
+  function qFind(m, tid, id) { return (m[tid] || []).filter(function (q) { return q.id === id; })[0]; }
+  // Read-modify-write of the container's whole reader_queries map, as the Reader Shell does.
+  function qSave(ck, ctr, fn) {
+    if (!ctr) return Promise.reject({ message: 'this task’s container type isn’t supported yet' });
+    if (!S.demo && !qOpt().live) return Promise.reject({ message: 'queries are read-only until the app option queries.store is "info"' });
+    return api('GET', '/api/' + ctr.type + 's/' + ctr.id).then(function (r) {
+      var m = JSON.parse(JSON.stringify((r && r.info && r.info.reader_queries) || {}));
+      fn(m);
+      return api('POST', '/api/' + ctr.type + 's/' + ctr.id + '/info', null, { set: { reader_queries: m } }).then(function () { S.qinfo[ck] = { ctr: ctr, map: m }; });
+    });
+  }
+  function qRun(items, fn, msg) {
+    // items: [{c, t}] grouped by case; fn(m, item) mutates the map.
+    var by = {}; items.forEach(function (x) { (by[x.c.key] = by[x.c.key] || []).push(x); });
+    set({ busy: true });
+    var ks = Object.keys(by), p = Promise.resolve();
+    ks.forEach(function (k) { var xs = by[k], e = S.qinfo[k]; p = p.then(function () { return qSave(k, (e && e.ctr) || ctrOf(xs[0].t), function (m) { xs.forEach(function (x) { fn(m, x); }); }); }); });
+    p.then(function () { S.busy = false; S.qDlg = null; flash(msg); }, function (e) { S.busy = false; flash('Couldn’t save the query: ' + errMsg(e)); });
+  }
+  function qClose(m, tid, id, reason) { var q = qFind(m, tid, id); if (!q || q.status === 'closed') return; var by = q.from === 'reader' ? 'study' : q.from; q.status = 'closed'; q.closed_at = nowIso(); q.closed_by = by; (q.msgs = q.msgs || []).push({ by: by, at: q.closed_at, text: 'Closed: ' + reason }); }
+
   // ---------------------------------------------------------------- exports (platform Task Reports Queue)
   // Same API the core "Task Report Queue" project tab uses (core 23.x, feature tasks_refactor):
   //   GET    /api/reports?project_id=&limit=&skip=&sort=created:desc   list
@@ -11322,7 +11409,7 @@ __ds_ns.Tree = __ds_scope.Tree;
   }
 
   // ---------------------------------------------------------------- routes
-  var SCREENS = ['overview', 'workflow', 'readers', 'cases', 'exports', 'diagnostics'];
+  var SCREENS = ['overview', 'workflow', 'readers', 'cases', 'queries', 'exports', 'diagnostics'];
   function toHash() {
     var q = []; if (S.project) q.push('project=' + S.project); if (S.protocol) q.push('protocol=' + encodeURIComponent(S.protocol)); if (S.demo) q.push('demo=1');
     var path = S.readerSel ? 'reader/' + S.readerSel : S.caseSel ? 'case/' + encodeURIComponent(S.caseSel) : S.screen;
@@ -11386,7 +11473,7 @@ __ds_ns.Tree = __ds_scope.Tree;
   function pickProject(pid, proto) {
     if (pid !== S.project) { S.project = pid; S.protocol = null; S.wfStage = 'all'; }
     if (proto) S.protocol = proto;
-    S.readerSel = null; S.caseSel = null; pickDefaults(); render(); loadExports();
+    S.readerSel = null; S.caseSel = null; pickDefaults(); render(); loadExports(); loadQueries();
   }
   function toggleRail() { S.rail = !S.rail; try { localStorage.setItem('taskAdmin.railCollapsed', S.rail ? '1' : '0'); } catch (e) {} render(); }
   function toggleDark() { S.dark = !S.dark; try { localStorage.setItem('taskAdmin.dark', S.dark ? '1' : '0'); } catch (e) {} applyMode(); render(); }
@@ -11425,7 +11512,7 @@ __ds_ns.Tree = __ds_scope.Tree;
     pickDefaults();
     var sc = scope(), cs = cases(sc), hasWf = sc.adjs.length > 0 || sc.protoAdj;
     if (S.screen === 'workflow' && !hasWf) S.screen = 'overview';
-    var body = S.screen === 'workflow' ? html`<${WorkflowView} sc=${sc} cs=${cs} />` : S.screen === 'readers' ? html`<${ReadersView} sc=${sc} />` : S.screen === 'cases' ? html`<${CasesView} sc=${sc} cs=${cs} />`
+    var body = S.screen === 'workflow' ? html`<${WorkflowView} sc=${sc} cs=${cs} />` : S.screen === 'readers' ? html`<${ReadersView} sc=${sc} />` : S.screen === 'cases' ? html`<${CasesView} sc=${sc} cs=${cs} />` : S.screen === 'queries' ? html`<${QueriesView} sc=${sc} cs=${cs} />`
       : S.screen === 'exports' ? html`<${ExportsView} sc=${sc} />` : S.screen === 'diagnostics' ? html`<${DiagView} />` : html`<${OverviewView} sc=${sc} cs=${cs} />`;
     return html`<${Frag}>
       <div class="shell">
@@ -11441,6 +11528,7 @@ __ds_ns.Tree = __ds_scope.Tree;
       ${S.reassign ? html`<${ReassignDialog} sc=${sc} />` : null}
       ${S.exportDlg ? html`<${ExportDialog} />` : null}
       ${S.delConfirm ? html`<${DeleteDialog} />` : null}
+      ${S.qDlg ? html`<${QDialog} cs=${cs} />` : null}
       <${Toasts} />
     </${Frag}>`;
   }
@@ -11525,9 +11613,9 @@ __ds_ns.Tree = __ds_scope.Tree;
   }
 
   function ViewTabs(p) {
-    var nn = p.cs.filter(function (c) { return c.stg === 'compare'; }).length, ex = (S.reports[S.project] || []).filter(active).length;
+    var nn = p.cs.filter(function (c) { return c.stg === 'compare'; }).length, qn = qOn() ? allQs(p.cs).filter(function (x) { return needsTeam(x.q); }).length : 0, ex = (S.reports[S.project] || []).filter(active).length;
     var label = function (t, n) { return n ? html`<span class="tab-l">${t}<${Badge} value=${String(n)} color="orange" variant="static" /></span>` : t; };
-    var tabs = [['overview', 'Overview'], p.hasWf ? ['workflow', 'Workflow', nn] : null, ['readers', 'Readers'], ['cases', 'Cases'], ['exports', 'Exports', ex], ['diagnostics', 'Diagnostics']].filter(Boolean);
+    var tabs = [['overview', 'Overview'], p.hasWf ? ['workflow', 'Workflow', nn] : null, ['readers', 'Readers'], ['cases', 'Cases'], ['queries', 'Queries', qn], ['exports', 'Exports', ex], ['diagnostics', 'Diagnostics']].filter(Boolean);
     return html`<div class="tabbar"><${Tabs} value=${S.screen} onChange=${go}>${tabs.map(function (t) { return html`<${Tab} key=${t[0]} value=${t[0]} title=${label(t[1], t[2])} />`; })}</${Tabs}></div>`;
   }
 
@@ -11546,6 +11634,8 @@ __ds_ns.Tree = __ds_scope.Tree;
         <${Kpi} label="Reads Complete" value=${tot ? Math.round(done / tot * 100) + '%' : '—'} sub=${done + ' of ' + tot + ' tasks'} />
         <${Kpi} label="Open" value=${String(c.in_progress + c.todo + c.overdue + c.unassigned)} sub=${c.in_progress + ' in progress · ' + c.unassigned + ' in pool'} />
         <${Kpi} label="Overdue" value=${String(c.overdue)} sub=${c.overdue ? 'past task due date' : 'none past due'} tone=${c.overdue ? 'red' : null} />
+        ${qOn() ? (function () { var aq = allQs(p.cs).filter(function (x) { return qActive(x.q); }), old = aq.reduce(function (a, x) { return Math.max(a, qAge(x.q)); }, 0), o = qOpt();
+          return html`<${Kpi} label="Open Queries" value=${String(aq.length)} sub=${aq.length ? 'oldest ' + old + ' d' : 'none open'} tone=${old >= o.late ? 'red' : old >= o.warn ? 'orange' : null} />`; })() : null}
         <${Kpi} label="Median Read Time" value=${med == null ? '—' : Math.round(med) + ' min'} sub=${mins.length ? 'from ' + plural(mins.length, 'timed read') : 'needs transitions column'} />
         <${Kpi} label="Pace, Last 14 Days" value=${rate ? rate.toFixed(1) + '/day' : '—'} sub=${plural(recent, 'read') + ' completed'} />
         <${Kpi} label="Projected Finish" value=${proj == null ? '—' : remain <= 0 ? 'Done' : dl(proj)} tone=${late > 0 ? 'orange' : null}
@@ -11610,6 +11700,13 @@ __ds_ns.Tree = __ds_scope.Tree;
     var stall = sc.tasks.filter(function (t) { return t.status === 'in_progress' && t.transitions && t.transitions.in_progress && Date.now() - Date.parse(t.transitions.in_progress) > 3 * 864e5; });
     if (stall.length) items.push(['primary', 'Stalled', plural(stall.length, 'read') + ' in progress 3+ days', stall.slice(0, 3).map(function (t) { return t.task_id; }).join(', '), function () { go('readers'); }, 'clock-history']);
     var pool = sc.tasks.filter(function (t) { return stOf(t) === 'unassigned'; }).length;
+    if (qOn()) {
+      var aq = allQs(cs), team = aq.filter(function (x) { return needsTeam(x.q); }), late = aq.filter(function (x) { return x.q.status === 'open' && x.q.from !== 'reader' && qAge(x.q) >= qOpt().late; });
+      var held = cs.filter(function (c) { return caseQs(c).some(function (x) { return qHolds(x.q); }); });
+      if (team.length) items.push(['green', 'Queries', plural(team.length, 'query') .replace('querys', 'queries') + ' waiting on the study team', team.filter(function (x) { return x.q.status === 'answered'; }).length + ' answered, ready to close or reopen', function () { set({ qFilter: 'team' }); go('queries'); }, 'message-chat-question-support']);
+      if (late.length) items.push(['red', 'Queries', plural(late.length, 'query').replace('querys', 'queries') + ' open ' + qOpt().late + '+ days', late.slice(0, 3).map(function (x) { return x.q.id + ' on ' + x.t.task_id; }).join(', '), function () { set({ qFilter: 'reader' }); go('queries'); }, 'clock-history']);
+      if (held.length) items.push(['orange', 'Held', plural(held.length, 'case') + ' held by an open query', 'Can’t go to Final until the query is closed', function () { set({ qFilter: 'all' }); go('queries'); }, 'flag']);
+    }
     if (pool) items.push(['primary', 'Pool', plural(pool, 'task') + ' unassigned or in a pool', 'Assign from the reader page', function () { go('readers'); }, 'user-profile-cards-pool']);
     return html`<${Panel} title="Needs Attention" padded=${false} style=${{ flex: '2 1 300px' }} aside=${html`<${Badge} value=${String(items.length)} color=${items.length ? 'orange' : 'slate'} variant="static" />`}>
       ${items.length ? html`<div class="attn">${items.map(function (i, k) {
@@ -11739,8 +11836,9 @@ __ds_ns.Tree = __ds_scope.Tree;
       { key: 'done', header: 'Reads', align: 'right', render: function (c) { return html`<span class="num">${c.done}/${c.reads.length}</span>`; } },
       { key: 'due', header: 'Earliest Due', noWrap: true, render: function (c) { return fmt(c.due); } },
       { key: 'adj', header: 'Adjudication', render: function (c) { return c.adj ? html`<${StatusTag} k=${stOf(c.adj)} />` : html`<span class="muted">—</span>`; } },
+      qOn() ? { key: 'qs', header: 'Queries', render: function (c) { var a = caseQs(c).filter(function (x) { return qActive(x.q); }); return a.length ? html`<${Tag} color=${a.some(function (x) { return qHolds(x.q); }) ? 'orange' : 'green'} icon="flag" title=${a.length + ' open'} />` : html`<span class="muted">—</span>`; } } : null,
       { key: 'stK', header: 'Status', render: function (c) { return html`<${StatusTag} k=${c.stK} label=${c.stK === 'completed' ? 'Complete' : c.done + '/' + c.reads.length + ' · ' + LABEL[c.stK]} />`; } }
-    ];
+    ].filter(Boolean);
     return html`<${Frag}>
       <div class="kpis">
         <${Kpi} label="Cases" value=${String(cs.length)} sub=${cs.filter(function (c) { return c.stK === 'completed'; }).length + ' with every read complete'} />
@@ -11850,13 +11948,20 @@ __ds_ns.Tree = __ds_scope.Tree;
   function CasePanel(p) {
     var c = p.cs.filter(function (x) { return x.key === S.caseSel; })[0];
     if (!c) return html`<${SidePanel} title="Case"><${ContextLayout} size="compact" icon="folder-open" iconColor="slate" title="Not in This Protocol" description="This case isn’t in the selected protocol." /></${SidePanel}>`;
-    var tl = c.reads.concat(c.adj ? [c.adj] : []);
+    var tl = c.reads.concat(c.adj ? [c.adj] : []), held = qOn() ? caseQs(c).filter(function (x) { return qHolds(x.q); }) : [], o = qOpt();
     return html`<${SidePanel} title=${c.label}>
-      <div style=${{ marginBottom: 16 }}><${Tag} size="large" color=${SHUE[c.stg]} title=${SL[c.stg]} /></div>
+      <div style=${{ marginBottom: 16 }}>${held.length && /^final/.test(c.stg) ? html`<${Tag} size="large" color="orange" icon="flag" title=${'Held · Open Query (otherwise ' + SL[c.stg] + ')'} />` : html`<${Tag} size="large" color=${SHUE[c.stg]} title=${SL[c.stg]} />`}</div>
+      ${held.length ? html`<div class="hold">
+        <${AlertPanel} severity="warning" title=${'Held: ' + plural(held.length, 'open query').replace('querys', 'queries')}
+          description=${'This case can’t go to Final or be locked until ' + (held.length > 1 ? 'they are' : 'it is') + ' closed. ' + (o.hold === 'hard' ? 'This protocol uses a hard stop.' : 'This protocol uses a soft stop: you can override with a written reason.')} />
+        ${o.hold === 'soft' ? html`<div><${Button} size="small" variant="outlined" color="slate" startIcon="flag" onClick=${function () { set({ qDlg: { kind: 'override', items: held, text: '' } }); }}>Override With Reason</${Button}></div>` : null}
+      </div>` : null}
       <div class="stack">${tl.map(function (t) {
         var m = minutesOf(t), u = viewerUrl(t), tid = t._id || t.id;
-        return html`<${PanelLayout} key=${tid} border="all" height="auto" header=${html`<${Frag}><${Typography} variant="h4">${t.task_id}</${Typography}><${StatusTag} k=${stOf(t)} /></${Frag}>`}
-          footer=${(u || t.status === 'todo' || t.status === 'blocked') ? html`<${Frag}>
+        var tq = qList(c.key, tid), tqa = tq.filter(qActive);
+        return html`<${PanelLayout} key=${tid} border="all" height="auto" header=${html`<${Frag}><${Typography} variant="h4">${t.task_id}</${Typography}><span class="tab-l">${tqa.length ? html`<${Tag} color=${tqa.some(function (q) { return q.status === 'open'; }) ? 'orange' : 'green'} icon="flag" title=${tqa.length > 1 ? tqa.length + ' Queries Open' : tqa[0].status === 'answered' ? 'Query Answered' : '1 Query Open'} />` : null}<${StatusTag} k=${stOf(t)} /></span></${Frag}>`}
+          footer=${(u || t.status === 'todo' || t.status === 'blocked' || qOn()) ? html`<${Frag}>
+            ${qOn() ? html`<${Button} size="small" variant="outlined" color="slate" startIcon="message-chat-add-plus" onClick=${function () { set({ qDlg: { kind: 'raise', c: c, t: t, type: 'QA/QC Needed', text: '', anchor: '', as: S.qAs, to: 'reader' } }); }}>Raise Query</${Button}>` : null}
             ${t.status === 'todo' || t.status === 'blocked' ? html`<${Button} size="small" variant="outlined" color="slate" startIcon="user-group" onClick=${function () { startReassign(who(t), [tid]); }}>Reassign</${Button}>` : null}
             ${u ? html`<${Button} size="small" variant="outlined" startIcon="eye-modern-square-read" onClick=${function () { note('open viewer ' + u); window.open(u, '_blank', 'noopener'); }}>Open in Viewer</${Button}>` : null}
           </${Frag}>` : null}>
@@ -11864,6 +11969,7 @@ __ds_ns.Tree = __ds_scope.Tree;
           <${Kv} k="Due">${fmt(t.due_date)}</${Kv}>
           <${Kv} k="Read time">${m ? m + ' min' : '—'}</${Kv}>
           ${t.adjudication && t.adjudication.decision ? html`<${Kv} k="Decision">${t.adjudication.decision}</${Kv}>` : null}
+          ${tq.length ? html`<${QThread} c=${c} t=${t} qs=${tq} />` : null}
         </${PanelLayout}>`;
       })}</div>
       <div style=${{ marginTop: 16 }}><${Typography} variant="p3" color="light">Answers by read (and agreement) need form responses per task; they arrive with the next harness step.</${Typography}></div>
@@ -11871,8 +11977,154 @@ __ds_ns.Tree = __ds_scope.Tree;
     </${SidePanel}>`;
   }
 
+  // ---------------------------------------------------------------- queries views
+  function QThread(p) {
+    var c = p.c, t = p.t;
+    return html`<div class="qs">${p.qs.map(function (q) {
+      var x = { c: c, t: t, q: q };
+      return html`<div class="q" key=${q.id}>
+        <div class="q-h"><b>${q.id}</b><${Tag} color=${qHue(q)} title=${QST[q.status] + (q.status !== 'closed' ? ' · ' + qAge(q) + ' d' : '')} /><span class="muted">${q.type}${q.anchor && q.anchor.label ? ' · ' + q.anchor.label : ''}</span>${q.override && q.status !== 'closed' ? html`<${Tag} color="slate" title="Hold Overridden" />` : null}</div>
+        <div class="q-m">${(q.msgs || []).map(function (m, i) { return html`<div key=${i} class=${'msg ' + (m.by === 'reader' ? 'r' : 't')}><span class="muted">${qWho(t, m.by) + ' · ' + fmtT(m.at)}</span>${m.text}</div>`; })}</div>
+        <div class="q-a">
+          ${q.status !== 'closed' ? html`<${Frag}>
+            <${Button} size="small" variant="outlined" color="slate" startIcon="send-message-share" onClick=${function () { set({ qDlg: { kind: 'reply', items: [x], text: '' } }); }}>Reply</${Button}>
+            <${Button} size="small" variant="outlined" color="slate" startIcon="done-check" onClick=${function () { set({ qDlg: { kind: 'close', items: [x], text: '' } }); }}>Close</${Button}>
+          </${Frag}>` : html`<${Button} size="small" variant="outlined" color="slate" startIcon="rotate-refresh" onClick=${function () { set({ qDlg: { kind: 'reopen', items: [x], text: '' } }); }}>Reopen</${Button}>`}
+        </div>
+      </div>`;
+    })}</div>`;
+  }
+  function QueriesView(p) {
+    if (!qOn()) return html`<div class="center"><${ContextLayout} icon="message-chat-question-support" iconColor="slate" title="Queries Are Off on This Site"
+      description=${'Queries are stored as custom info (reader_queries) on each task’s container, the same records the Reader Shell writes. Turn them on with the app option {"queries":{"store":"info"}}, or try them with demo data.'} /></div>`;
+    var all = allQs(p.cs), o = qOpt(), f = S.qFilter || 'team';
+    if (!S.demo && !S.qLoaded[S.project]) return html`<${Panel} title="Queries"><${Ghost} /></${Panel}>`;
+    var F = [['team', 'Needs Study Team'], ['reader', 'Waiting on Reader'], ['closed', 'Closed'], ['all', 'All']];
+    var m = function (x, k) { var q = x.q; return k === 'all' || (k === 'closed' ? q.status === 'closed' : k === 'team' ? needsTeam(q) : q.status === 'open' && q.from !== 'reader'); };
+    var list = all.filter(function (x) { return m(x, f); }).sort(function (a, b) { return f === 'closed' ? String(b.q.closed_at || '').localeCompare(String(a.q.closed_at || '')) : Date.parse(a.q.at) - Date.parse(b.q.at); });
+    var open = all.filter(function (x) { return qActive(x.q); }), oldest = open.reduce(function (a, x) { return Math.max(a, qAge(x.q)); }, 0);
+    var ans = all.map(function (x) { return qAnswerDays(x.q); }).filter(function (v) { return v != null; }), med = median(ans);
+    var held = p.cs.filter(function (c) { return caseQs(c).some(function (x) { return qHolds(x.q); }); }).length;
+    var doneReads = p.sc.reads.filter(function (t) { return t.status === 'completed'; }).length;
+    var answered = list.filter(function (x) { return x.q.status === 'answered'; });
+    var columns = [
+      { key: 'id', header: 'Query', noWrap: true, render: function (x) { return html`<b>${x.q.id}</b>`; } },
+      { key: 'case', header: 'Case', noWrap: true, render: function (x) { return html`<${Link}>${x.c.label}</${Link}>`; } },
+      { key: 'task', header: 'Read', noWrap: true, render: function (x) { return x.t.task_id; } },
+      { key: 'type', header: 'Type', noWrap: true, render: function (x) { return x.q.type + (x.q.anchor && x.q.anchor.label ? ' · ' + x.q.anchor.label : ''); } },
+      { key: 'from', header: 'Raised By', noWrap: true, render: function (x) { return x.q.from === 'reader' ? qWho(x.t, 'reader') : QROLE[x.q.from] || x.q.from; } },
+      { key: 'with', header: 'With', noWrap: true, render: qWith },
+      { key: 'st', header: 'Status', noWrap: true, render: function (x) { return html`<${Tag} color=${qHue(x.q)} title=${QST[x.q.status] + (x.q.status !== 'closed' ? ' · ' + qAge(x.q) + ' d' : '')} />`; } },
+      { key: 'last', header: 'Last Message', render: function (x) { var ms = x.q.msgs || [], l = ms[ms.length - 1]; return l ? html`<span class="muted">${l.text.length > 70 ? l.text.slice(0, 68) + '…' : l.text}</span>` : '—'; } }
+    ];
+    return html`<${Frag}>
+      <div class="kpis">
+        <${Kpi} label="Open Queries" value=${String(open.length)} sub=${open.length ? 'oldest ' + oldest + ' d' : 'none open'} tone=${oldest >= o.late ? 'red' : oldest >= o.warn ? 'orange' : null} />
+        <${Kpi} label="Needs Study Team" value=${String(all.filter(function (x) { return needsTeam(x.q); }).length)} sub="answered, or raised by a reader" />
+        <${Kpi} label="Median Time to Answer" value=${med == null ? '—' : (med < 1 ? '<1' : med.toFixed(1)) + ' d'} sub=${ans.length ? 'from ' + plural(ans.length, 'reader answer') : 'no answers yet'} />
+        <${Kpi} label="Cases Held" value=${String(held)} sub=${o.hold === 'off' ? 'hold is off' : o.hold + ' stop on Final'} tone=${held ? 'orange' : null} />
+        <${Kpi} label="Queries per 100 Reads" value=${doneReads ? String(Math.round(all.length / doneReads * 100)) : '—'} sub=${plural(doneReads, 'completed read')} />
+      </div>
+      <${Panel} padded=${false} title=${'Queries · ' + list.length}
+        aside=${html`<span class="tab-l">
+          ${f === 'team' && answered.length ? html`<${Button} size="small" variant="outlined" color="slate" startIcon="done-check" onClick=${function () { set({ qDlg: { kind: 'bulk', items: answered, text: '' } }); }}>${'Close ' + answered.length + ' Answered'}</${Button}>` : null}
+          <${ButtonToggle} key=${f} value=${f} size="small" color="slate" selectedColor="primary" itemSizing="natural" aria-label="Filter queries" onChange=${function (v) { set({ qFilter: v }); }}>
+            ${F.map(function (k) { return html`<${Button} key=${k[0]} value=${k[0]}>${k[1] + ' ' + all.filter(function (x) { return m(x, k[0]); }).length}</${Button}>`; })}
+          </${ButtonToggle}></span>`}
+        footer=${html`<${Typography} variant="p4" color="light" display="grow">${'Same records as the Reader Shell: custom info reader_queries on each task’s container. Readers see the sender as a role, never another reader’s name or answer.' + (S.demo ? ' Demo data.' : '')}</${Typography}>`}>
+        <${Scroll}><${Table} columns=${columns} rows=${list} rowKey="key" onRowClick=${function (x) { openCase(x.c.key); }} emptyText=${f === 'team' ? 'Nothing is waiting on the study team.' : 'No queries match.'} /></${Scroll}>
+      </${Panel}>
+    </${Frag}>`;
+  }
+  function QDialog(p) {
+    var d = S.qDlg, upd = function (k) { return function (e) { d[k] = e.target.value; render(); }; };
+    var txt = (d.text || '').trim(), n = d.items ? d.items.length : 1;
+    var cfg = {
+      raise: ['Raise Query', 'message-chat-add-plus', 'Raise Query'],
+      reply: ['Reply', 'send-message-share', 'Send Reply'],
+      close: ['Close Query', 'done-check', 'Close Query'],
+      reopen: ['Reopen Query', 'rotate-refresh', 'Reopen Query'],
+      override: ['Override the Hold', 'flag', 'Override Hold'],
+      bulk: ['Close ' + plural(n, 'Answered Query').replace('Querys', 'Queries'), 'done-check', 'Close ' + n]
+    }[d.kind];
+    function submit() {
+      var at = nowIso();
+      if (d.kind === 'raise') {
+        var t = d.t, tid = t._id || t.id, as = d.as, to = d.to;
+        S.qAs = as;
+        return qRun([{ c: d.c, t: t }], function (m) {
+          var q = { id: qNextId(m), from: as, type: d.type, status: 'open', at: at, msgs: [{ by: as, at: at, text: txt }],
+            assignee: to === 'reader' ? { type: 'user', id: who(t) } : { type: 'role', id: to } };
+          if (d.anchor && d.anchor.trim()) q.anchor = { kind: /^slice/i.test(d.anchor) ? 'slice' : /^roi/i.test(d.anchor) ? 'roi' : 'field', label: d.anchor.trim() };
+          (m[tid] = m[tid] || []).push(q); d.newId = q.id;
+        }, 'Query raised on ' + t.task_id + '. The reader sees it from ' + QROLE[as] + '.');
+      }
+      var fn = {
+        reply: function (m, x) { var q = qFind(m, x.t._id || x.t.id, x.q.id); if (!q) return; (q.msgs = q.msgs || []).push({ by: 'study', at: at, text: txt }); if (q.from === 'reader' && q.status === 'open') q.status = 'answered'; },
+        close: function (m, x) { qClose(m, x.t._id || x.t.id, x.q.id, txt); },
+        bulk: function (m, x) { qClose(m, x.t._id || x.t.id, x.q.id, txt); },
+        reopen: function (m, x) { var q = qFind(m, x.t._id || x.t.id, x.q.id); if (!q) return; q.status = 'open'; q.reopened_at = at; delete q.closed_at; delete q.closed_by; delete q.override; (q.msgs = q.msgs || []).push({ by: q.from === 'reader' ? 'study' : q.from, at: at, text: 'Reopened: ' + txt }); },
+        override: function (m, x) { var q = qFind(m, x.t._id || x.t.id, x.q.id); if (!q) return; q.override = { at: at, by: 'study', reason: txt }; (q.msgs = q.msgs || []).push({ by: 'study', at: at, text: 'Hold overridden: ' + txt }); }
+      }[d.kind];
+      var msg = { reply: 'Reply sent.', close: 'Query closed.', bulk: plural(n, 'query').replace('querys', 'queries') + ' closed.', reopen: 'Query reopened.', override: 'Hold overridden. The reason is in each query’s thread.' }[d.kind];
+      qRun(d.items, fn, msg);
+    }
+    var body;
+    if (d.kind === 'raise') {
+      var t = d.t, others = d.c.reads.concat(d.c.adj ? [d.c.adj] : []).filter(function (x) { return x !== t && who(x); }).map(function (x) { return userName(who(x)); });
+      var leak = others.filter(function (nm) { return nm && nm.split(/\s+/).some(function (w) { return w.length > 2 && new RegExp('\\b' + w.replace(/[^\w]/g, '') + '\\b', 'i').test(d.text || ''); }); });
+      var toOpts = [['reader', isAdj(t) ? 'Adjudicator' : 'Reader', userName(who(t)) + ', on this read'], ['data_manager', 'Data Manager', 'Any data manager: for missing or wrong data'], ['site', 'Site', 'The site contributor: when the fix is a re-upload']];
+      body = html`<div class="stack">
+        <div class="q-row">
+          <${WrappedInput} title="Template" description="Fills the type and the question."><select class="qin" id="q-tpl" value="" onChange=${function (e) { var tp = QTEMPL.filter(function (x) { return x[0] === e.target.value; })[0]; if (tp) { d.type = tp[1]; d.text = tp[2]; render(); } }}>
+            <option value="">Write my own</option>${QTEMPL.map(function (x) { return html`<option key=${x[0]} value=${x[0]}>${x[0]}</option>`; })}
+          </select></${WrappedInput}>
+          <${WrappedInput} title="Points At" description="Optional slice, ROI or form answer."><input class="qin" id="q-anchor" value=${d.anchor} onInput=${upd('anchor')} placeholder="Whole read" /></${WrappedInput}>
+        </div>
+        <${WrappedInput} title="Type">
+          <${ButtonToggle} key=${d.type} value=${d.type} size="small" color="slate" selectedColor="primary" itemSizing="natural" aria-label="Query type" onChange=${function (v) { d.type = v; render(); }}>
+            ${QTYPES.map(function (x) { return html`<${Button} key=${x} value=${x}>${x}</${Button}>`; })}
+          </${ButtonToggle}>
+        </${WrappedInput}>
+        <${WrappedInput} title="Question"><textarea class="qta" id="q-text" value=${d.text} onInput=${upd('text')} placeholder="Say what is wrong and what would resolve it."></textarea></${WrappedInput}>
+        <div class="q-row">
+          <${WrappedInput} title="Raise As">
+            <${ButtonToggle} key=${d.as} value=${d.as} size="small" color="slate" selectedColor="primary" itemSizing="natural" aria-label="Raise as" onChange=${function (v) { d.as = v; render(); }}>
+              <${Button} value="qa">QA Reviewer</${Button}><${Button} value="study">Study Team</${Button}>
+            </${ButtonToggle}>
+          </${WrappedInput}>
+          <${WrappedInput} title="Send To" description=${(toOpts.filter(function (x) { return x[0] === d.to; })[0] || [])[2]}>
+            <${ButtonToggle} key=${d.to} value=${d.to} size="small" color="slate" selectedColor="primary" itemSizing="natural" aria-label="Send to" onChange=${function (v) { d.to = v; render(); }}>
+              ${toOpts.map(function (x) { return html`<${Button} key=${x[0]} value=${x[0]}>${x[1]}</${Button}>`; })}
+            </${ButtonToggle}>
+          </${WrappedInput}>
+        </div>
+        <div class="qprev"><${Typography} variant="p4" color="light">What they will see</${Typography}>
+          <div><b>${'From ' + QROLE[d.as]}</b><span class="muted">${' · ' + d.type + (d.anchor ? ' · ' + d.anchor : '')}</span></div>
+          <div>${d.text || html`<span class="muted">Your question</span>`}</div>
+        </div>
+        ${leak.length ? html`<${AlertPanel} severity="error" title="Breaks Blinding" description=${'The question mentions another reader on this case (' + leak.join(', ') + '). Remove the name before sending.'} />` : null}
+      </div>`;
+      var bad = !txt || leak.length || (d.to === 'reader' && !who(t));
+      return html`<${Dialog} open title=${'Raise Query on ' + t.task_id} icon=${cfg[1]} onClose=${closeDialogs} description=${d.c.label + ' · ' + (isAdj(t) ? 'Adjudication' : 'Read ' + (t.read_number || '')) + ' · ' + userName(who(t))}
+        actions=${html`<${Frag}><${Button} size="small" variant="outlined" color="slate" onClick=${closeDialogs}>Cancel</${Button}><${Button} size="small" disabled=${bad || S.busy} onClick=${submit}>${cfg[2]}</${Button}></${Frag}>`}>${body}</${Dialog}>`;
+    }
+    var lbl = d.kind === 'reply' ? 'Message' : 'Reason';
+    var desc = d.kind === 'reply' ? 'Sent as Study team. A reply to a query a reader raised marks it Answered.'
+      : d.kind === 'override' ? 'The case may go to Final with these queries still open. The reason is added to each query’s thread and its audit trail.'
+      : d.kind === 'reopen' ? 'The query goes back to Open and the reader is asked again.'
+      : 'Closed on behalf of the role that raised it. The reason is added to the thread.';
+    return html`<${Dialog} open title=${cfg[0]} icon=${cfg[1]} onClose=${closeDialogs}
+      description=${d.items.map(function (x) { return x.q.id + ' on ' + x.t.task_id; }).slice(0, 6).join(', ') + (n > 6 ? '…' : '')}
+      actions=${html`<${Frag}><${Button} size="small" variant="outlined" color="slate" onClick=${closeDialogs}>Cancel</${Button}><${Button} size="small" disabled=${!txt || S.busy} onClick=${submit}>${cfg[2]}</${Button}></${Frag}>`}>
+      <div class="stack">
+        <${WrappedInput} title=${lbl} description=${desc}><textarea class="qta" id="q-text" value=${d.text} onInput=${upd('text')}></textarea></${WrappedInput}>
+      </div>
+    </${Dialog}>`;
+  }
+
   // ---------------------------------------------------------------- dialogs
-  function closeDialogs() { set({ reassign: null, exportDlg: null, delConfirm: null }); }
+  function closeDialogs() { set({ reassign: null, exportDlg: null, delConfirm: null, qDlg: null }); }
   function ReassignDialog(p) {
     var r = S.reassign, ts = S.tasks.filter(function (t) { return r.ids.indexOf(t._id || t.id) > -1; });
     var cands = readerStats(p.sc.all).filter(function (x) { return x.id !== r.from; }).sort(function (a, b) { return a.open - b.open; });
@@ -11925,7 +12177,7 @@ __ds_ns.Tree = __ds_scope.Tree;
 
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
-    if (S.reassign || S.exportDlg || S.delConfirm) closeDialogs();
+    if (S.reassign || S.exportDlg || S.delConfirm || S.qDlg) closeDialogs();
     else if (S.readerSel || S.caseSel) closeSide();
   });
 
@@ -11977,6 +12229,32 @@ __ds_ns.Tree = __ds_scope.Tree;
       [1, 2].forEach(function (rn) { var u = rnd(), s = pg < 0.4 ? (u < 0.9 ? 'completed' : 'in_progress') : pg < 0.6 ? (u < 0.5 ? 'in_progress' : 'todo') : 'todo'; mk(onc, 'RECIST 1.1 longitudinal read', pidO, '1', j, rn, users[[2, 4, 6, 7, 0][(j + rn) % 5]], crO, dueO, s, 34); });
     }
     for (var k = 0; k < 4; k++) mk(projects[3], 'GA area \u00b7 FAF', hex(24), '1', 900 + k, 1, me, iso(-10), iso(5), k < 2 ? 'completed' : 'todo', 9);
+    var info = {};
+    (function () {
+      var at = function (d, hr) { var x = new Date(); x.setHours(hr, 15, 0, 0); x.setDate(x.getDate() - d); return x.toISOString(); };
+      var S9 = [
+        [0, 1, 'qa', 'QA/QC Needed', 'open', 9, 'ROI H1', 'Your hemorrhage volume is outside the expected range for this scan. Please review the ROI on slice 14.'],
+        [2, 2, 'qa', 'Incorrect Value', 'answered', 6, 'Field Midline shift', 'You answered No midline shift, but your measurement is 6 mm. Please check.', 4, 'Updated my read: midline shift present, 6 mm.'],
+        [3, 1, 'reader', 'Review Needed', 'open', 2, 'Slice 22', 'Series 3 stops above the vertex. Can the study team confirm whether a complete series exists?'],
+        [5, 1, 'study', 'Missing Data', 'closed', 15, 'Field Hemorrhage type', 'Hemorrhage type was left blank. Please complete it.', 13, 'Added: subdural.', 12, 'Answer added and checked.'],
+        [7, 2, 'qa', 'QA/QC Needed', 'answered', 3, null, 'You marked the image unreadable, but series 2 looks diagnostic. Please confirm.', 1, 'Thin slices all have motion; the thick series is too coarse to measure. Keeping unreadable.'],
+        [11, 1, 'qa', 'Review Needed', 'open', 4, 'Slice 9', 'Please confirm the extra-axial finding on slice 9 is included in your volume.'],
+        [14, 2, 'reader', 'QA/QC Needed', 'open', 1, 'Scout image', 'A name may be visible on the scout image, top left. Please check before I continue.'],
+        [16, 1, 'qa', 'Incorrect Value', 'closed', 20, 'Field GCS', 'GCS of 2 is not a valid score. Please correct.', 19, 'Typo, corrected to 12.', 17, 'Corrected value confirmed.'],
+        [18, 1, 'study', 'Missing Data', 'open', 6, 'Field GCS', 'The read is missing the GCS field. Please complete it or mark it not available.'],
+        [1, 2, 'qa', 'Measurement Check', 'answered', 2, 'ROI H2', 'Please review your measurement; the ROI seems to include the skull.', 0, 'Redrew the ROI without bone; volume now 18 mL.']
+      ];
+      S9.forEach(function (s, ix) {
+        var t = tasks.filter(function (x) { return x.task_id === 'R-' + (1270 + s[0]) + '-' + s[1]; })[0]; if (!t || !t.assignee || t.assignee.type !== 'user') return;
+        if (s[3] === 'Measurement Check') s[3] = 'QA/QC Needed';
+        var ctr = t.parent_ref.id, a0 = at(s[5], 10), q = { id: 'Q-' + (1401 + ix * 7), from: s[2], type: s[3], status: s[4], at: a0, msgs: [{ by: s[2], at: a0, text: s[7] }],
+          assignee: s[2] === 'reader' ? { type: 'role', id: 'study' } : { type: 'user', id: t.assignee.id } };
+        if (s[6]) q.anchor = { kind: /^Slice/.test(s[6]) ? 'slice' : /^ROI/.test(s[6]) ? 'roi' : 'field', label: s[6].replace(/^Field /, '') };
+        if (s[8] != null) q.msgs.push({ by: 'reader', at: at(s[8], 15), text: s[9] });
+        if (s[10] != null) { q.closed_at = at(s[10], 11); q.closed_by = s[2]; q.msgs.push({ by: s[2], at: q.closed_at, text: 'Closed: ' + s[11] }); }
+        var m = (info[ctr] = info[ctr] || { reader_queries: {} }).reader_queries; (m[t._id] = m[t._id] || []).push(q);
+      });
+    })();
     var reports = [{ _id: hex(24), project_id: tbi._id, protocol_id: pidR, report_type: 'form_and_annotation', status: 'completed', created: iso(-12, 17), size: 146000, origin: { type: 'user', id: me._id } }];
     function csv(pid, type) {
       if (type === 'task_detail') return 'Task ID,Protocol Label,Task Assignee,Task Status,Subject Label,Completed\n' + tasks.filter(function (t) { return t.parents.project === pid; }).slice(0, 80).map(function (t) { var u = users.filter(function (x) { return x._id === (t.assignee || {}).id; })[0]; return [t.task_id, t.protocol_label, u ? u.email : '', t.status, t.parent_details.subject_label, doneAt(t) || ''].join(','); }).join('\n') + '\n';
@@ -11992,6 +12270,8 @@ __ds_ns.Tree = __ds_scope.Tree;
       if (method === 'GET' && path === '/api/roles') return ok(roles);
       if (method === 'GET' && (m = /^\/api\/projects\/([^/]+)$/.exec(path))) { var pp = projects.filter(function (p) { return p._id === m[1]; })[0]; return pp ? ok(pp) : no(404); }
       if (method === 'GET' && path === '/api/users') return ok(users.concat([me]));
+      if (method === 'GET' && (m = /^\/api\/(sessions|acquisitions|subjects)\/([^/]+)$/.exec(path))) return ok({ _id: m[2], info: info[m[2]] || {} });
+      if (method === 'POST' && (m = /^\/api\/(sessions|acquisitions|subjects)\/([^/]+)\/info$/.exec(path))) { info[m[2]] = Object.assign(info[m[2]] || {}, body.set || {}); return ok({ modified: 1 }); }
       if (method === 'GET' && path === '/api/reports') { reports.forEach(function (r) { if (r.t0) { var el = Date.now() - r.t0; r.status = el < 2500 ? 'pending' : el < 6000 ? 'in_progress' : 'completed'; if (r.status === 'completed') { r.size = r.report_type === 'task_detail' ? 38000 : 146000; delete r.t0; } } }); return ok({ count: reports.length, total: reports.length, results: reports.filter(function (r) { return !params || !params.project_id || r.project_id === params.project_id; }) }); }
       if (method === 'PUT' && (m = /^\/api\/tasks\/reader\/([^/]+)\/assign$/.exec(path))) { var t = tasks.filter(function (x) { return x._id === m[1]; })[0]; if (!t) return no(404); t.assignee = body.assignee; return ok({ modified: 1 }); }
       if (method === 'POST' && (m = /^\/api\/(form_and_annotation|task_detail)\/reports$/.exec(path))) { var nr = { _id: hex(24), project_id: body.project_id, protocol_id: body.protocol_id, report_type: m[1], status: 'pending', created: new Date().toISOString(), origin: { type: 'user', id: me._id }, t0: Date.now() }; reports.unshift(nr); return ok(nr); }
